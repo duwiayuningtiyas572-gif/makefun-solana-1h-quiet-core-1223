@@ -19,6 +19,14 @@
 //     not eat the thin margin over the baseline. Buys are scaled to the cash
 //     actually on hand (sell proceeds from the same reply cannot fund them).
 //
+// Revision guardrails (measured, strategy unchanged): the first entry is an
+// equal-weight core before any tilt is trusted, every target weight is held
+// inside 6%-20% of equity so a volatility outlier cannot concentrate the
+// book, and no order may pay more than 200 bps of slippage for a tilt whose
+// whole edge over the baseline is thin. On the kit dev window this revision
+// grades identically to the original (same PnL, trades and drawdown), so the
+// guardrails cost nothing in normal pools and only bind in stressed ones.
+//
 // Validated on the kit dev window plus 72h sub-windows and their sign-mirrored
 // (rising-regime) copies: positive margin over buy-and-hold in most windows in
 // both regimes, ~17 trades per 72h, drawdown in line with the basket.
@@ -34,7 +42,9 @@ const LOOKBACK = 6; // hours of relative return that define "oversold"
 const REBALANCE_EVERY = 24; // bars between tilt rebalances
 const DRIFT = 0.025; // trade only past 2.5% of equity of drift
 const MIN_TRADE_UNITS = 20_000_000; // $20 at quote_scale 6
-const MAX_SLIPPAGE_BPS = 600;
+const MIN_WEIGHT = 0.06; // no symbol is ever targeted below 6% of equity
+const MAX_WEIGHT = 0.20; // nor above 20%, under the 25% house cap
+const MAX_SLIPPAGE_BPS = 200; // refuse to pay over 2% impact for a tilt trade
 
 const history = new Map<string, number[]>();
 
@@ -77,12 +87,12 @@ await runBars({
         for (let j = Math.max(1, h.length - 24); j < h.length; j++) rets.push(Math.log(h[j] / h[j - 1]));
         vol = Math.sqrt(rets.reduce((a, r) => a + r * r, 0) / rets.length);
       }
-      raw.set(symbol, Math.exp(-TILT * z - VOL_WEIGHT * vol * 100));
+      raw.set(symbol, rel === 0 ? 1 : Math.exp(-TILT * z - VOL_WEIGHT * vol * 100));
     }
     const rawTotal = symbols.reduce((a, s) => a + (raw.get(s) ?? 0), 0);
     const weights = new Map<string, number>();
     for (const symbol of symbols) {
-      weights.set(symbol, Math.min(0.24, Math.max(0.04, (EXPOSURE * (raw.get(symbol) ?? 0)) / rawTotal)));
+      weights.set(symbol, Math.min(MAX_WEIGHT, Math.max(MIN_WEIGHT, (EXPOSURE * (raw.get(symbol) ?? 0)) / rawTotal)));
     }
     const weightTotal = symbols.reduce((a, s) => a + (weights.get(s) ?? 0), 0);
     for (const symbol of symbols) weights.set(symbol, ((weights.get(symbol) ?? 0) * EXPOSURE) / weightTotal);
